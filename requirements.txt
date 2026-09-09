@@ -1,0 +1,16 @@
+# --- Phase 1: Project Setup & Data Collection ---
+
+# HTTP client for the ClinicalTrials.gov API
+requests==2.32.3
+
+# MongoDB driver
+pymongo==4.8.0
+
+# .env configuration loading
+python-dotenv==1.0.1
+
+# Retry/backoff logic for API calls
+tenacity==8.5.0
+
+# Pinned transitively by requests; explicit for reproducibility
+urllib3==2.2.2
