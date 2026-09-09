@@ -66,8 +66,10 @@ docker-compose.override.yml
 *.csv
 *.duckdb
 *.db
-data/raw/
-data/processed/
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
 data/external/
 models/*.pkl
 models/*.joblib
