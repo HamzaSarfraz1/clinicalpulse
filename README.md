@@ -25,7 +25,7 @@ clinicalpulse/
 │   ├── api_collector.py    # Pulls trial data from ClinicalTrials.gov API v2
 │   ├── mongodb_store.py    # MongoDB persistence layer
 ├── processing/
-│   ├── spark_pipeline.py   # PySpark cleaning/feature engineering (Phase 2)
+│   ├── spark_pipeline.py   # PySpark cleaning/feature engineering
 ├── ml/
 │   ├── train.py             # Model training (later phase)
 │   ├── predict.py           # Model inference (later phase)
@@ -122,3 +122,49 @@ docker run --rm --network clinicalpulse-net --env-file .env clinicalpulse-app
 
 When running inside the Docker network, set `MONGO_URI` to use host
 `mongodb` instead of `localhost` (see comments in `.env.example`).
+
+## Phase 2: Data Processing (PySpark)
+
+Phase 2 turns the raw documents collected in Phase 1 into a model-ready
+dataset: `processing/spark_pipeline.py` reads from the `raw_trials`
+MongoDB collection, cleans and flattens each record, engineers features
+with PySpark, and writes the result to Parquet in `data/processed/`.
+
+### Running it
+
+```bash
+python -m processing.spark_pipeline
+python -m processing.spark_pipeline --limit 5000          # process a subset, for testing
+python -m processing.spark_pipeline --output-path data/processed/trials_processed.parquet
+```
+
+Requires a JDK (PySpark dependency). Locally, install a JDK 17 and make
+sure `JAVA_HOME` is set; inside Docker it's already installed in the image.
+
+### What it does
+
+1. Reads raw documents from MongoDB via `MongoDBStore.find_all()`.
+2. Flattens each document, skipping (and counting) any record missing a
+   required field (`NCTId` or `OverallStatus`).
+3. Loads the flattened records into a Spark DataFrame with an explicit
+   schema, then engineers features:
+   - `num_conditions`, `num_interventions`, `num_locations`, `num_countries`
+     — counts derived from the corresponding list fields.
+   - `start_date_parsed` / `completion_date_parsed` — parsed from either
+     `YYYY-MM-DD` or `YYYY-MM` formats.
+   - `trial_duration_days` — days between parsed start and completion dates.
+   - `start_year` — year component of the parsed start date.
+   - `phase`, `sponsor_class`, `study_type` — normalized, with missing
+     values mapped to an explicit `NOT_APPLICABLE`/`UNKNOWN` category.
+4. Derives the binary `label` from `overall_status`:
+   - `1` (success) for `COMPLETED`
+   - `0` (failure) for `TERMINATED`, `WITHDRAWN`, `SUSPENDED`
+   - Trials with any other status (ongoing or otherwise unresolved) are
+     dropped from the output, since they have no final outcome to learn
+     from yet.
+5. Writes the resulting DataFrame to Parquet at `PROCESSED_DATA_PATH`
+   (default `data/processed/trials_processed.parquet`), overwriting any
+   existing output.
+
+Row counts at each filtering step are logged so you can see how many
+trials were excluded and why.
