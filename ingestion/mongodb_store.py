@@ -1,8 +1,9 @@
 """
 ClinicalPulse - MongoDB Storage Layer
 
-Thin wrapper around PyMongo providing connection management and bulk upsert
-helpers for persisting raw ClinicalTrials.gov study records.
+Thin wrapper around PyMongo providing connection management, bulk upsert
+helpers for persisting raw ClinicalTrials.gov study records, and read
+helpers used by downstream processing (see processing/spark_pipeline.py).
 """
 
 from __future__ import annotations
@@ -113,6 +114,13 @@ class MongoDBStore:
                 "modified": details.get("nModified", 0),
                 "skipped": skipped + len(write_errors),
             }
+
+    def find_all(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Returns documents in the collection, optionally capped at `limit`."""
+        cursor = self.collection.find({})
+        if limit is not None:
+            cursor = cursor.limit(limit)
+        return list(cursor)
 
     def close(self) -> None:
         self.client.close()

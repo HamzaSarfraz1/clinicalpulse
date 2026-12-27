@@ -14,3 +14,11 @@ tenacity==8.5.0
 
 # Pinned transitively by requests; explicit for reproducibility
 urllib3==2.2.2
+
+# --- Phase 2: Data Processing (PySpark) ---
+
+# Distributed data processing / feature engineering
+pyspark==3.5.1
+
+# Parquet read/write support for Spark and pandas
+pyarrow==16.1.0
