@@ -1,13 +1,14 @@
 # ClinicalPulse infrastructure stack: PostgreSQL (structured/processed data),
 # MongoDB (raw trial documents), Zookeeper + Kafka (real-time streaming),
-# and Spark (batch ETL from MongoDB to Parquet + PostgreSQL).
+# Spark (batch ETL from MongoDB to Parquet + PostgreSQL), and the
+# production FastAPI backend (api).
 # All configuration is sourced from the .env file in the project root.
 
 services:
   postgres:
     image: postgres:16-alpine
     container_name: clinicalpulse_postgres
-    restart: unless-stopped
+    restart: always
     env_file: .env
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -28,7 +29,7 @@ services:
   mongodb:
     image: mongo:7
     container_name: clinicalpulse_mongodb
-    restart: unless-stopped
+    restart: always
     env_file: .env
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME}
@@ -49,7 +50,7 @@ services:
   zookeeper:
     image: confluentinc/cp-zookeeper:7.6.1
     container_name: clinicalpulse_zookeeper
-    restart: unless-stopped
+    restart: always
     env_file: .env
     environment:
       ZOOKEEPER_CLIENT_PORT: ${ZOOKEEPER_CLIENT_PORT:-2181}
@@ -58,11 +59,23 @@ services:
       - "${ZOOKEEPER_CLIENT_PORT:-2181}:2181"
     networks:
       - clinicalpulse_net
+    healthcheck:
+      # This image's "ruok" four-letter-word command is blocked by default,
+      # and (unlike Confluent's docs for other versions) this one has no
+      # env var to whitelist it — confirmed by checking its config
+      # templates. So this accepts either a real "imok" reply or the
+      # "not in the whitelist" rejection: both prove the ZK protocol
+      # handshake succeeded, i.e. the server is alive, not just the TCP port.
+      test: ["CMD-SHELL", "echo ruok | nc -w 2 localhost 2181 | grep -Eq 'imok|whitelist'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   kafka:
     image: confluentinc/cp-kafka:7.6.1
     container_name: clinicalpulse_kafka
-    restart: unless-stopped
+    restart: always
     depends_on:
       - zookeeper
     # No env_file here (unlike the other services): the Confluent image
@@ -94,6 +107,10 @@ services:
       context: .
       dockerfile: Dockerfile.spark
     container_name: clinicalpulse_spark
+    # Deliberately not "always": this is a one-shot batch ETL job invoked
+    # manually (`docker compose run --rm spark`), not a long-running
+    # service — restarting it on exit would re-run the ETL in an infinite
+    # loop every time it finished successfully.
     restart: "no"
     env_file: .env
     environment:
@@ -117,6 +134,39 @@ services:
       - ./data/processed:/app/data/processed
     networks:
       - clinicalpulse_net
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: clinicalpulse_api
+    restart: always
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # S3 bucket provisioned by setup_aws.sh, used for Parquet storage in
+      # production (see processing/spark_pipeline.py's PROCESSED_DATA_PATH).
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+    ports:
+      - "${CLINICALPULSE_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models
+    networks:
+      - clinicalpulse_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   postgres_data:
