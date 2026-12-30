@@ -65,7 +65,11 @@ services:
     restart: unless-stopped
     depends_on:
       - zookeeper
-    env_file: .env
+    # No env_file here (unlike the other services): the Confluent image
+    # treats several of our own .env variable names as special broker
+    # config (notably KAFKA_PORT, which it reads as the deprecated `port`
+    # property and aborts on), so only the explicit, Kafka-specific vars
+    # below are passed through.
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: "zookeeper:${ZOOKEEPER_CLIENT_PORT:-2181}"
@@ -73,10 +77,17 @@ services:
       KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:${KAFKA_PORT:-9092}"
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
     ports:
       - "${KAFKA_PORT:-9092}:9092"
     networks:
       - clinicalpulse_net
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
 
   spark:
     build:
