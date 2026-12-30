@@ -1,7 +1,8 @@
 version: "3.9"
 
 # ClinicalPulse infrastructure stack: PostgreSQL (structured/processed data),
-# MongoDB (raw trial documents), and Zookeeper + Kafka (real-time streaming).
+# MongoDB (raw trial documents), Zookeeper + Kafka (real-time streaming),
+# and Spark (batch ETL from MongoDB to Parquet + PostgreSQL).
 # All configuration is sourced from the .env file in the project root.
 
 services:
@@ -76,6 +77,35 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
     ports:
       - "${KAFKA_PORT:-9092}:9092"
+    networks:
+      - clinicalpulse_net
+
+  spark:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: clinicalpulse_spark
+    restart: "no"
+    env_file: .env
+    environment:
+      # Overridden to the in-network service hostnames, since .env's
+      # MONGO_URI/POSTGRES_HOST default to "localhost" for host-side runs.
+      MONGO_URI: "mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=admin"
+      MONGO_DB: ${MONGO_DB}
+      MONGO_COLLECTION_RAW_TRIALS: ${MONGO_COLLECTION_RAW_TRIALS}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      SPARK_MASTER: local[*]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./data/processed:/app/data/processed
     networks:
       - clinicalpulse_net
 
