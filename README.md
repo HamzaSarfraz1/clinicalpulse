@@ -159,9 +159,12 @@ The `spark` service builds from `Dockerfile.spark` and overrides
 ### What it does
 
 1. **Read** — loads the `raw_trials` collection via
-   `spark.read.format("mongodb")`, against an explicit schema (every field
-   is array-valued, since the Phase 1 collector stores each as a
-   single-element array).
+   `spark.read.format("mongodb")`, against an explicit schema matching the
+   real ClinicalTrials.gov API v2 shape: documents are stored as the nested
+   `protocolSection` structure returned by the API (e.g. a trial's ID is at
+   `protocolSection.identificationModule.nctId`), not flattened — most
+   modules/fields are optional, since the API omits them for studies they
+   don't apply to (e.g. `phases` for observational studies).
 2. **Clean**:
    - Drops trials missing any critical field: `nctId`, `phase`,
      `enrollmentCount`, or `overallStatus`.

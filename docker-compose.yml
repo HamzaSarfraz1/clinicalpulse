@@ -1,5 +1,3 @@
-version: "3.9"
-
 # ClinicalPulse infrastructure stack: PostgreSQL (structured/processed data),
 # MongoDB (raw trial documents), Zookeeper + Kafka (real-time streaming),
 # and Spark (batch ETL from MongoDB to Parquet + PostgreSQL).

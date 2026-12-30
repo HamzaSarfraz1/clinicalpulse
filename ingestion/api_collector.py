@@ -52,11 +52,15 @@ MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB = os.getenv("MONGO_DB", "clinicalpulse")
 MONGO_COLLECTION_RAW_TRIALS = os.getenv("MONGO_COLLECTION_RAW_TRIALS", "raw_trials")
 
-# Fields requested from the API. These are the flattened "piece" names
-# supported by the ClinicalTrials.gov API v2 `fields` query parameter, chosen
-# to cover: nctId, briefTitle, overallStatus, phase, conditions, interventions,
-# enrollmentCount, startDate, completionDate, leadSponsorName, sponsorClass,
-# studyType, locations.
+# Fields requested from the API via the `fields` query parameter. This limits
+# which modules of each study's `protocolSection` are included in the
+# response, but the response keeps its normal nested module structure (it is
+# NOT flattened into top-level keys) — e.g. a study's ID is still nested at
+# protocolSection.identificationModule.nctId. These names select:
+# identificationModule (nctId, briefTitle), statusModule (overallStatus,
+# startDateStruct, completionDateStruct), sponsorCollaboratorsModule
+# (leadSponsor), conditionsModule, designModule (studyType, phases,
+# enrollmentInfo), armsInterventionsModule, and contactsLocationsModule.
 REQUESTED_FIELDS = [
     "NCTId",
     "BriefTitle",
@@ -204,11 +208,8 @@ class ClinicalTrialsAPICollector:
 
 
 def extract_nct_id(study: Dict[str, Any]) -> Optional[str]:
-    """Extracts the NCT ID from a flattened study record, used as the upsert key."""
-    value = study.get("NCTId")
-    if isinstance(value, list):
-        return value[0] if value else None
-    return value
+    """Extracts the NCT ID from a study record's nested protocolSection, used as the upsert key."""
+    return study.get("protocolSection", {}).get("identificationModule", {}).get("nctId")
 
 
 def run(max_pages: Optional[int] = None, dry_run: bool = False) -> None:
@@ -218,7 +219,7 @@ def run(max_pages: Optional[int] = None, dry_run: bool = False) -> None:
 
     if not dry_run:
         store = MongoDBStore(uri=MONGO_URI, db_name=MONGO_DB, collection_name=MONGO_COLLECTION_RAW_TRIALS)
-        store.ensure_index("NCTId")
+        store.ensure_index("protocolSection.identificationModule.nctId")
 
     total_saved = 0
     total_failed_batches = 0
@@ -230,7 +231,11 @@ def run(max_pages: Optional[int] = None, dry_run: bool = False) -> None:
                 continue
 
             try:
-                result = store.upsert_many(studies, key_field="NCTId", key_extractor=extract_nct_id)
+                result = store.upsert_many(
+                    studies,
+                    key_field="protocolSection.identificationModule.nctId",
+                    key_extractor=extract_nct_id,
+                )
                 total_saved += result["upserted"] + result["modified"]
                 logger.info(
                     "Batch %d persisted to MongoDB: upserted=%d modified=%d skipped=%d",

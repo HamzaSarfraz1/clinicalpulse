@@ -95,26 +95,108 @@ SPONSOR_CLASS_CODE_MAP = {
     "OTHER": 6,
 }
 
-# Every field read from MongoDB is wrapped in a single-element array by the
-# Phase 1 collector (ClinicalTrials.gov's `fields` projection always returns
-# arrays). An explicit schema keeps this consistent regardless of what the
-# connector's own sampling-based inference would otherwise guess.
+# The ClinicalTrials.gov API v2 `fields` parameter only limits which modules
+# of protocolSection are included in each document — it does NOT flatten the
+# response. Documents keep their normal nested module structure, and most
+# modules/fields are optional (e.g. `phases` is absent for non-interventional
+# studies, `armsInterventionsModule`/`locations` can be absent entirely), so
+# every field below is nullable.
+LOCATION_SCHEMA = StructType(
+    [
+        StructField("facility", StringType(), True),
+        StructField("city", StringType(), True),
+        StructField("state", StringType(), True),
+        StructField("country", StringType(), True),
+    ]
+)
+
+INTERVENTION_SCHEMA = StructType([StructField("name", StringType(), True)])
+
 RAW_MONGO_SCHEMA = StructType(
     [
-        StructField("NCTId", ArrayType(StringType()), True),
-        StructField("BriefTitle", ArrayType(StringType()), True),
-        StructField("OverallStatus", ArrayType(StringType()), True),
-        StructField("Phase", ArrayType(StringType()), True),
-        StructField("Condition", ArrayType(StringType()), True),
-        StructField("InterventionName", ArrayType(StringType()), True),
-        StructField("EnrollmentCount", ArrayType(StringType()), True),
-        StructField("StartDate", ArrayType(StringType()), True),
-        StructField("CompletionDate", ArrayType(StringType()), True),
-        StructField("LeadSponsorName", ArrayType(StringType()), True),
-        StructField("LeadSponsorClass", ArrayType(StringType()), True),
-        StructField("StudyType", ArrayType(StringType()), True),
-        StructField("LocationFacility", ArrayType(StringType()), True),
-        StructField("LocationCountry", ArrayType(StringType()), True),
+        StructField(
+            "protocolSection",
+            StructType(
+                [
+                    StructField(
+                        "identificationModule",
+                        StructType(
+                            [
+                                StructField("nctId", StringType(), True),
+                                StructField("briefTitle", StringType(), True),
+                            ]
+                        ),
+                        True,
+                    ),
+                    StructField(
+                        "statusModule",
+                        StructType(
+                            [
+                                StructField("overallStatus", StringType(), True),
+                                StructField(
+                                    "startDateStruct", StructType([StructField("date", StringType(), True)]), True
+                                ),
+                                StructField(
+                                    "completionDateStruct",
+                                    StructType([StructField("date", StringType(), True)]),
+                                    True,
+                                ),
+                            ]
+                        ),
+                        True,
+                    ),
+                    StructField(
+                        "sponsorCollaboratorsModule",
+                        StructType(
+                            [
+                                StructField(
+                                    "leadSponsor",
+                                    StructType(
+                                        [
+                                            StructField("name", StringType(), True),
+                                            StructField("class", StringType(), True),
+                                        ]
+                                    ),
+                                    True,
+                                ),
+                            ]
+                        ),
+                        True,
+                    ),
+                    StructField(
+                        "conditionsModule",
+                        StructType([StructField("conditions", ArrayType(StringType()), True)]),
+                        True,
+                    ),
+                    StructField(
+                        "designModule",
+                        StructType(
+                            [
+                                StructField("studyType", StringType(), True),
+                                StructField("phases", ArrayType(StringType()), True),
+                                StructField(
+                                    "enrollmentInfo",
+                                    StructType([StructField("count", IntegerType(), True)]),
+                                    True,
+                                ),
+                            ]
+                        ),
+                        True,
+                    ),
+                    StructField(
+                        "armsInterventionsModule",
+                        StructType([StructField("interventions", ArrayType(INTERVENTION_SCHEMA), True)]),
+                        True,
+                    ),
+                    StructField(
+                        "contactsLocationsModule",
+                        StructType([StructField("locations", ArrayType(LOCATION_SCHEMA), True)]),
+                        True,
+                    ),
+                ]
+            ),
+            True,
+        ),
     ]
 )
 
@@ -128,6 +210,9 @@ def build_spark_session() -> SparkSession:
             "spark.jars.packages", f"{SPARK_MONGO_CONNECTOR_PACKAGE},{SPARK_POSTGRES_JDBC_PACKAGE}"
         )
         .config("spark.mongodb.read.connection.uri", MONGO_URI)
+        # Spark's default (200) is sized for cluster-scale shuffles; at this
+        # dataset's size it just produces hundreds of tiny output files.
+        .config("spark.sql.shuffle.partitions", os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
         .getOrCreate()
     )
 
@@ -147,12 +232,6 @@ def read_raw_trials(spark: SparkSession, limit: Optional[int] = None) -> DataFra
     return df
 
 
-def _first(column: str) -> Column:
-    """Spark column expression for the first element of a list-valued field."""
-    col = F.col(column)
-    return F.when(F.size(col) > 0, F.element_at(col, 1))
-
-
 def _map_lookup(column: Column, mapping: dict, default: Optional[int] = None) -> Column:
     """Builds a create_map lookup expression, falling back to `default` when unmatched."""
     pairs = [item for kv in mapping.items() for item in (F.lit(kv[0]), F.lit(kv[1]))]
@@ -162,24 +241,32 @@ def _map_lookup(column: Column, mapping: dict, default: Optional[int] = None) ->
 
 def clean_trials(df: DataFrame) -> DataFrame:
     """Flattens, standardizes, and filters raw trial records (see module docstring)."""
+    locations_col = F.coalesce(F.col("protocolSection.contactsLocationsModule.locations"), F.array())
+    interventions_col = F.coalesce(F.col("protocolSection.armsInterventionsModule.interventions"), F.array())
+    conditions_col = F.coalesce(F.col("protocolSection.conditionsModule.conditions"), F.array())
+    countries_col = F.filter(
+        F.transform(locations_col, lambda loc: loc["country"]),
+        lambda c: c.isNotNull(),
+    )
+
     df = df.select(
-        _first("NCTId").alias("nct_id"),
-        _first("BriefTitle").alias("brief_title"),
-        F.upper(F.trim(_first("OverallStatus"))).alias("overall_status"),
-        F.upper(F.trim(_first("Phase"))).alias("phase_raw"),
-        F.coalesce(_first("EnrollmentCount").cast(IntegerType()), F.lit(None).cast(IntegerType())).alias(
-            "enrollment_count"
-        ),
-        _first("StartDate").alias("start_date_raw"),
-        _first("CompletionDate").alias("completion_date_raw"),
-        _first("LeadSponsorName").alias("lead_sponsor_name"),
-        F.coalesce(F.upper(F.trim(_first("LeadSponsorClass"))), F.lit("OTHER")).alias("sponsor_class_raw"),
-        F.coalesce(_first("StudyType"), F.lit("UNKNOWN")).alias("study_type"),
-        _first("Condition").alias("primary_condition"),
-        F.size(F.coalesce(F.col("Condition"), F.array())).alias("num_conditions"),
-        F.size(F.coalesce(F.col("InterventionName"), F.array())).alias("num_interventions"),
-        F.size(F.coalesce(F.col("LocationFacility"), F.array())).alias("num_locations"),
-        F.size(F.array_distinct(F.coalesce(F.col("LocationCountry"), F.array()))).alias("num_countries"),
+        F.col("protocolSection.identificationModule.nctId").alias("nct_id"),
+        F.col("protocolSection.identificationModule.briefTitle").alias("brief_title"),
+        F.upper(F.trim(F.col("protocolSection.statusModule.overallStatus"))).alias("overall_status"),
+        F.upper(F.trim(F.element_at(F.col("protocolSection.designModule.phases"), 1))).alias("phase_raw"),
+        F.col("protocolSection.designModule.enrollmentInfo.count").alias("enrollment_count"),
+        F.col("protocolSection.statusModule.startDateStruct.date").alias("start_date_raw"),
+        F.col("protocolSection.statusModule.completionDateStruct.date").alias("completion_date_raw"),
+        F.col("protocolSection.sponsorCollaboratorsModule.leadSponsor.name").alias("lead_sponsor_name"),
+        F.coalesce(
+            F.upper(F.trim(F.col("protocolSection.sponsorCollaboratorsModule.leadSponsor.class"))), F.lit("OTHER")
+        ).alias("sponsor_class_raw"),
+        F.coalesce(F.col("protocolSection.designModule.studyType"), F.lit("UNKNOWN")).alias("study_type"),
+        F.element_at(conditions_col, 1).alias("primary_condition"),
+        F.size(conditions_col).alias("num_conditions"),
+        F.size(interventions_col).alias("num_interventions"),
+        F.size(locations_col).alias("num_locations"),
+        F.size(F.array_distinct(countries_col)).alias("num_countries"),
     )
 
     # --- Remove trials with missing critical fields ---
