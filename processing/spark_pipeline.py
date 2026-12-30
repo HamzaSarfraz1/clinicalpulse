@@ -32,41 +32,35 @@ import os
 import sys
 from typing import Optional
 
-from dotenv import load_dotenv
 from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, IntegerType, StringType, StructField, StructType
 from pyspark.sql.window import Window
 
-load_dotenv()
+import config
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.processing.spark_pipeline")
 
-# --- Configuration (env-driven, sensible defaults for local dev) ---
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
-MONGO_DB = os.getenv("MONGO_DB", "clinicalpulse")
-MONGO_COLLECTION_RAW_TRIALS = os.getenv("MONGO_COLLECTION_RAW_TRIALS", "raw_trials")
-SPARK_MASTER = os.getenv("SPARK_MASTER", "local[*]")
-DEFAULT_OUTPUT_PATH = os.getenv("PROCESSED_DATA_PATH", "data/processed/trials_processed.parquet")
+# --- Configuration (see config.py) ---
+MONGO_URI = config.MONGO_URI
+MONGO_DB = config.MONGO_DB
+MONGO_COLLECTION_RAW_TRIALS = config.MONGO_COLLECTION_RAW_TRIALS
+SPARK_MASTER = config.SPARK_MASTER
+DEFAULT_OUTPUT_PATH = config.PROCESSED_DATA_PATH
 
 # MongoDB Spark Connector (v10.x, format "mongodb") and the PostgreSQL JDBC
 # driver, resolved from Maven Central via spark.jars.packages. Both are
 # needed at SparkSession creation time, not just at read/write time.
-SPARK_MONGO_CONNECTOR_PACKAGE = os.getenv(
-    "SPARK_MONGO_CONNECTOR_PACKAGE", "org.mongodb.spark:mongo-spark-connector_2.12:10.3.0"
-)
-SPARK_POSTGRES_JDBC_PACKAGE = os.getenv("SPARK_POSTGRES_JDBC_PACKAGE", "org.postgresql:postgresql:42.7.3")
+SPARK_MONGO_CONNECTOR_PACKAGE = config.SPARK_MONGO_CONNECTOR_PACKAGE
+SPARK_POSTGRES_JDBC_PACKAGE = config.SPARK_POSTGRES_JDBC_PACKAGE
 
-POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "clinicalpulse")
-POSTGRES_USER = os.getenv("POSTGRES_USER", "clinicalpulse")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
-POSTGRES_PROCESSED_TABLE = "processed_trials"
+POSTGRES_HOST = config.POSTGRES_HOST
+POSTGRES_PORT = config.POSTGRES_PORT
+POSTGRES_DB = config.POSTGRES_DB
+POSTGRES_USER = config.POSTGRES_USER
+POSTGRES_PASSWORD = config.POSTGRES_PASSWORD
+POSTGRES_PROCESSED_TABLE = config.POSTGRES_PROCESSED_TABLE
 
 SUCCESS_STATUSES = {"COMPLETED"}
 FAILURE_STATUSES = {"TERMINATED", "WITHDRAWN", "SUSPENDED"}
@@ -212,7 +206,7 @@ def build_spark_session() -> SparkSession:
         .config("spark.mongodb.read.connection.uri", MONGO_URI)
         # Spark's default (200) is sized for cluster-scale shuffles; at this
         # dataset's size it just produces hundreds of tiny output files.
-        .config("spark.sql.shuffle.partitions", os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
+        .config("spark.sql.shuffle.partitions", config.SPARK_SHUFFLE_PARTITIONS)
         .getOrCreate()
     )
 

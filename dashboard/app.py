@@ -18,7 +18,6 @@ Usage:
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, Dict, List, Optional
 
 import dash_bootstrap_components as dbc
@@ -26,20 +25,15 @@ import pandas as pd
 import plotly.graph_objects as go
 import requests
 from dash import Dash, Input, Output, State, dash_table, dcc, html
-from dotenv import load_dotenv
 from plotly.subplots import make_subplots
 
+import config
 from ml.predict import predict_trial_outcome
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.dashboard")
 
-API_BASE_URL = os.getenv("CLINICALPULSE_API_BASE_URL", "http://localhost:8000")
+API_BASE_URL = config.CLINICALPULSE_API_BASE_URL
 
 SPONSOR_CLASS_OPTIONS = [
     {"label": "NIH", "value": 0},
@@ -494,8 +488,8 @@ def render_tab(active_tab: str) -> Any:
 
 def main() -> None:
     app.run(
-        host=os.getenv("DASHBOARD_HOST", "0.0.0.0"),
-        port=int(os.getenv("DASHBOARD_PORT", "8050")),
+        host=config.DASHBOARD_HOST,
+        port=config.DASHBOARD_PORT,
         debug=False,
     )
 

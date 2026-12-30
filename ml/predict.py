@@ -23,8 +23,8 @@ import joblib
 import numpy as np
 import pandas as pd
 import torch
-from dotenv import load_dotenv
 
+import config
 from ml.model_utils import (
     FEATURE_COLUMNS,
     REQUIRED_TRIAL_FIELDS,
@@ -35,15 +35,10 @@ from ml.model_utils import (
     top_features_for_row,
 )
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.ml.predict")
 
-MODELS_DIR = os.getenv("MODELS_DIR", "models")
+MODELS_DIR = config.MODELS_DIR
 
 
 class ChampionModel:
@@ -135,7 +130,7 @@ def main() -> None:
         "num_locations": 12,
     }
     result = predict_trial_outcome(sample_trial)
-    print(json.dumps(result, indent=2))
+    logger.info("Sample prediction:\n%s", json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

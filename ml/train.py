@@ -34,7 +34,6 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from catboost import CatBoostClassifier
-from dotenv import load_dotenv
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, roc_auc_score
 from sklearn.metrics import roc_curve as sk_roc_curve
@@ -44,6 +43,7 @@ from sqlalchemy import create_engine
 from torch.utils.data import DataLoader, TensorDataset
 from xgboost import XGBClassifier
 
+import config
 from ml.model_utils import (
     FEATURE_COLUMNS,
     TorchProbabilityPredictor,
@@ -53,35 +53,24 @@ from ml.model_utils import (
     top_features_for_row,
 )
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.ml.train")
 
-# --- Configuration ---
-POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "clinicalpulse")
-POSTGRES_USER = os.getenv("POSTGRES_USER", "clinicalpulse")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
-PROCESSED_TABLE = "processed_trials"
-
-MODELS_DIR = os.getenv("MODELS_DIR", "models")
-RANDOM_STATE = 42
-TEST_SIZE = 0.2
+# --- Configuration (see config.py) ---
+PROCESSED_TABLE = config.POSTGRES_PROCESSED_TABLE
+MODELS_DIR = config.MODELS_DIR
+RANDOM_STATE = config.RANDOM_STATE
+TEST_SIZE = config.TEST_SIZE
 
 # SHAP's kernel-based explainer (used for the PyTorch model, which isn't
 # tree-based) is far slower than TreeExplainer, so background/sample sizes
 # are capped rather than run against the full dataset.
-SHAP_BACKGROUND_SIZE = 100
-SHAP_SAMPLE_SIZE = 200
+SHAP_BACKGROUND_SIZE = config.SHAP_BACKGROUND_SIZE
+SHAP_SAMPLE_SIZE = config.SHAP_SAMPLE_SIZE
 
-NN_EPOCHS = 50
-NN_BATCH_SIZE = 32
-NN_LEARNING_RATE = 1e-3
+NN_EPOCHS = config.NN_EPOCHS
+NN_BATCH_SIZE = config.NN_BATCH_SIZE
+NN_LEARNING_RATE = config.NN_LEARNING_RATE
 
 
 @dataclass
@@ -101,9 +90,7 @@ class ModelResult:
 
 def load_data() -> pd.DataFrame:
     """Loads the processed_trials table from PostgreSQL."""
-    engine = create_engine(
-        f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-    )
+    engine = create_engine(config.postgres_sqlalchemy_url())
     df = pd.read_sql_table(PROCESSED_TABLE, engine)
     logger.info("Loaded %d rows from PostgreSQL table '%s'", len(df), PROCESSED_TABLE)
     return df
@@ -292,17 +279,14 @@ def compute_and_save_shap(
     return {feature: float(value) for feature, value in zip(FEATURE_COLUMNS, mean_abs_shap)}
 
 
-def print_comparison_table(results: List[ModelResult]) -> None:
-    """Prints a side-by-side comparison of all trained models' metrics."""
+def log_comparison_table(results: List[ModelResult]) -> None:
+    """Logs a side-by-side comparison of all trained models' metrics."""
     table = pd.DataFrame(
         [{"Model": r.name, "Accuracy": r.accuracy, "F1": r.f1, "AUC-ROC": r.roc_auc} for r in results]
     ).set_index("Model").round(4).to_string()
 
     banner = "=" * 60
-    print(f"\n{banner}\nClinicalPulse — Model Comparison\n{banner}")
-    print(table)
-    print(f"{banner}\n")
-    logger.info("Final model comparison:\n%s", table)
+    logger.info("\n%s\nClinicalPulse - Model Comparison\n%s\n%s\n%s", banner, banner, table, banner)
 
 
 def select_champion(results: List[ModelResult]) -> ModelResult:
@@ -351,7 +335,7 @@ def run() -> None:
     )
     results.append(nn_result)
 
-    print_comparison_table(results)
+    log_comparison_table(results)
 
     champion = select_champion(results)
     save_champion_config(champion, results)

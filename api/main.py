@@ -17,28 +17,18 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+import config
 from ml.predict import predict_trial_outcome
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.api")
 
-POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "clinicalpulse")
-POSTGRES_USER = os.getenv("POSTGRES_USER", "clinicalpulse")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
-MODELS_DIR = os.getenv("MODELS_DIR", "models")
+MODELS_DIR = config.MODELS_DIR
 
 TRIAL_COLUMNS = (
     "nct_id, brief_title, overall_status, label, phase, sponsor_class, enrollment_count, "
@@ -59,9 +49,7 @@ def get_engine() -> Engine:
     """Lazily creates the process-wide SQLAlchemy engine."""
     global _engine
     if _engine is None:
-        _engine = create_engine(
-            f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-        )
+        _engine = create_engine(config.postgres_sqlalchemy_url())
     return _engine
 
 
@@ -312,8 +300,8 @@ def main() -> None:
 
     uvicorn.run(
         "api.main:app",
-        host=os.getenv("CLINICALPULSE_API_HOST", "0.0.0.0"),
-        port=int(os.getenv("CLINICALPULSE_API_PORT", "8000")),
+        host=config.CLINICALPULSE_API_HOST,
+        port=config.CLINICALPULSE_API_PORT,
     )
 
 

@@ -16,28 +16,23 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import random
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from dotenv import load_dotenv
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
 
-load_dotenv()
+import config
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.streaming.producer")
 
-KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-KAFKA_TOPIC_TRIALS = os.getenv("KAFKA_TOPIC_TRIALS", "trial_updates")
-PRODUCER_INTERVAL_SECONDS = float(os.getenv("PRODUCER_INTERVAL_SECONDS", "3"))
+KAFKA_BOOTSTRAP_SERVERS = config.KAFKA_BOOTSTRAP_SERVERS
+KAFKA_TOPIC_TRIALS = config.KAFKA_TOPIC_TRIALS
+PRODUCER_INTERVAL_SECONDS = config.PRODUCER_INTERVAL_SECONDS
 
 # (bucket label, min enrollment, max enrollment) — mirrors the thresholds
 # processing/spark_pipeline.py uses to derive enrollment_bucket.

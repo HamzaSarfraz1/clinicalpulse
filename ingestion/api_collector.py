@@ -16,13 +16,11 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 import time
 from typing import Any, Dict, Iterator, List, Optional
 
 import requests
-from dotenv import load_dotenv
 from tenacity import (
     before_sleep_log,
     retry,
@@ -31,26 +29,22 @@ from tenacity import (
     wait_exponential,
 )
 
+import config
 from ingestion.mongodb_store import MongoDBStore
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.ingestion.api_collector")
 
-# --- Configuration (env-driven, sensible defaults for local dev) ---
-API_BASE_URL = os.getenv("CLINICALTRIALS_API_BASE_URL", "https://clinicaltrials.gov/api/v2/studies")
-PAGE_SIZE = int(os.getenv("API_PAGE_SIZE", "1000"))
-REQUEST_TIMEOUT = int(os.getenv("API_REQUEST_TIMEOUT", "30"))
-MAX_RETRIES = int(os.getenv("API_MAX_RETRIES", "5"))
-REQUEST_DELAY_SECONDS = float(os.getenv("API_REQUEST_DELAY_SECONDS", "0.34"))
+# --- Configuration (see config.py) ---
+API_BASE_URL = config.CLINICALTRIALS_API_BASE_URL
+PAGE_SIZE = config.API_PAGE_SIZE
+REQUEST_TIMEOUT = config.API_REQUEST_TIMEOUT
+MAX_RETRIES = config.API_MAX_RETRIES
+REQUEST_DELAY_SECONDS = config.API_REQUEST_DELAY_SECONDS
 
-MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
-MONGO_DB = os.getenv("MONGO_DB", "clinicalpulse")
-MONGO_COLLECTION_RAW_TRIALS = os.getenv("MONGO_COLLECTION_RAW_TRIALS", "raw_trials")
+MONGO_URI = config.MONGO_URI
+MONGO_DB = config.MONGO_DB
+MONGO_COLLECTION_RAW_TRIALS = config.MONGO_COLLECTION_RAW_TRIALS
 
 # Fields requested from the API via the `fields` query parameter. This limits
 # which modules of each study's `protocolSection` are included in the

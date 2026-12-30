@@ -14,33 +14,21 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime, timezone
 
-from dotenv import load_dotenv
 from kafka import KafkaConsumer
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
+import config
 from ml.predict import predict_trial_outcome
 
-load_dotenv()
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-)
+config.configure_logging()
 logger = logging.getLogger("clinicalpulse.streaming.consumer")
 
-KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-KAFKA_TOPIC_TRIALS = os.getenv("KAFKA_TOPIC_TRIALS", "trial_updates")
-KAFKA_CONSUMER_GROUP = os.getenv("KAFKA_CONSUMER_GROUP", "clinicalpulse-predictors")
-
-POSTGRES_HOST = os.getenv("POSTGRES_HOST", "localhost")
-POSTGRES_PORT = os.getenv("POSTGRES_PORT", "5432")
-POSTGRES_DB = os.getenv("POSTGRES_DB", "clinicalpulse")
-POSTGRES_USER = os.getenv("POSTGRES_USER", "clinicalpulse")
-POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
+KAFKA_BOOTSTRAP_SERVERS = config.KAFKA_BOOTSTRAP_SERVERS
+KAFKA_TOPIC_TRIALS = config.KAFKA_TOPIC_TRIALS
+KAFKA_CONSUMER_GROUP = config.KAFKA_CONSUMER_GROUP
 
 CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS realtime_predictions (
@@ -63,9 +51,7 @@ VALUES
 
 
 def build_engine() -> Engine:
-    return create_engine(
-        f"postgresql+psycopg2://{POSTGRES_USER}:{POSTGRES_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-    )
+    return create_engine(config.postgres_sqlalchemy_url())
 
 
 def ensure_table(engine: Engine) -> None:
