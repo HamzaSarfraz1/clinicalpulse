@@ -1,0 +1,6 @@
+# GNU Make and POSIX shell scripts break on CRLF line endings (a trailing
+# \r makes GNU Make's ifeq silently fail to match, and can break bash
+# shebangs/heredocs) — force LF for these regardless of the checkout
+# platform's core.autocrlf setting.
+Makefile text eol=lf
+*.sh text eol=lf
