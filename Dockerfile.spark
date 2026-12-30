@@ -1,0 +1,37 @@
+# ClinicalPulse Spark image.
+# Runs PySpark ETL jobs (processing/spark_pipeline.py) that read from MongoDB
+# and write to Parquet + PostgreSQL via the MongoDB and PostgreSQL JDBC
+# Spark connectors.
+
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# openjdk-17-jre-headless is required by PySpark itself.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        curl \
+        openjdk-17-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+ENV PATH="${JAVA_HOME}/bin:${PATH}"
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+RUN useradd --create-home --shell /bin/bash sparkuser \
+    && chown -R sparkuser:sparkuser /app
+USER sparkuser
+
+# The MongoDB + PostgreSQL Spark connector jars are resolved from Maven
+# Central at SparkSession creation time (see spark.jars.packages in
+# processing/spark_pipeline.py), so this container needs outbound network
+# access to Maven Central. Resolved jars are cached under ~/.ivy2 for the
+# lifetime of the container.
+CMD ["python", "-m", "processing.spark_pipeline"]

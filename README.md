@@ -38,6 +38,7 @@ clinicalpulse/
 │   ├── app.py                 # Plotly Dash dashboard (later phase)
 ├── docker-compose.yml
 ├── Dockerfile
+├── Dockerfile.spark          # Spark image for processing/spark_pipeline.py
 ├── requirements.txt
 ├── .env.example
 ├── README.md
@@ -123,48 +124,75 @@ docker run --rm --network clinicalpulse-net --env-file .env clinicalpulse-app
 When running inside the Docker network, set `MONGO_URI` to use host
 `mongodb` instead of `localhost` (see comments in `.env.example`).
 
-## Phase 2: Data Processing (PySpark)
+## Phase 2: PySpark ETL Pipeline
 
 Phase 2 turns the raw documents collected in Phase 1 into a model-ready
-dataset: `processing/spark_pipeline.py` reads from the `raw_trials`
-MongoDB collection, cleans and flattens each record, engineers features
-with PySpark, and writes the result to Parquet in `data/processed/`.
+dataset: `processing/spark_pipeline.py` reads the `raw_trials` MongoDB
+collection using the native **MongoDB Spark Connector**, cleans and
+standardizes each record, engineers features, and writes the result both
+to Parquet (local today, AWS S3 at deployment) and to a PostgreSQL
+`processed_trials` table.
 
 ### Running it
 
+Locally (requires a JDK — PySpark's own dependency — plus network access to
+Maven Central the first time, to resolve the Mongo/Postgres connector jars):
+
 ```bash
 python -m processing.spark_pipeline
-python -m processing.spark_pipeline --limit 5000          # process a subset, for testing
+python -m processing.spark_pipeline --limit 5000             # process a subset, for testing
 python -m processing.spark_pipeline --output-path data/processed/trials_processed.parquet
+python -m processing.spark_pipeline --skip-postgres           # Parquet only, skip the Postgres write
 ```
 
-Requires a JDK (PySpark dependency). Locally, install a JDK 17 and make
-sure `JAVA_HOME` is set; inside Docker it's already installed in the image.
+Or as its own Docker Compose service, after the infrastructure is up:
+
+```bash
+docker-compose up -d mongodb postgres
+docker-compose run --rm spark
+```
+
+The `spark` service builds from `Dockerfile.spark` and overrides
+`MONGO_URI`/`POSTGRES_HOST` to the in-network hostnames (`mongodb`,
+`postgres`) rather than the host-side values in `.env`.
 
 ### What it does
 
-1. Reads raw documents from MongoDB via `MongoDBStore.find_all()`.
-2. Flattens each document, skipping (and counting) any record missing a
-   required field (`NCTId` or `OverallStatus`).
-3. Loads the flattened records into a Spark DataFrame with an explicit
-   schema, then engineers features:
-   - `num_conditions`, `num_interventions`, `num_locations`, `num_countries`
-     — counts derived from the corresponding list fields.
-   - `start_date_parsed` / `completion_date_parsed` — parsed from either
-     `YYYY-MM-DD` or `YYYY-MM` formats.
-   - `trial_duration_days` — days between parsed start and completion dates.
-   - `start_year` — year component of the parsed start date.
-   - `phase`, `sponsor_class`, `study_type` — normalized, with missing
-     values mapped to an explicit `NOT_APPLICABLE`/`UNKNOWN` category.
-4. Derives the binary `label` from `overall_status`:
-   - `1` (success) for `COMPLETED`
-   - `0` (failure) for `TERMINATED`, `WITHDRAWN`, `SUSPENDED`
-   - Trials with any other status (ongoing or otherwise unresolved) are
-     dropped from the output, since they have no final outcome to learn
-     from yet.
-5. Writes the resulting DataFrame to Parquet at `PROCESSED_DATA_PATH`
-   (default `data/processed/trials_processed.parquet`), overwriting any
-   existing output.
+1. **Read** — loads the `raw_trials` collection via
+   `spark.read.format("mongodb")`, against an explicit schema (every field
+   is array-valued, since the Phase 1 collector stores each as a
+   single-element array).
+2. **Clean**:
+   - Drops trials missing any critical field: `nctId`, `phase`,
+     `enrollmentCount`, or `overallStatus`.
+   - Standardizes `overallStatus` into a binary `label` — `1` for
+     `COMPLETED`, `0` for `TERMINATED`/`WITHDRAWN`/`SUSPENDED` — and drops
+     trials with any other status (ongoing/unresolved, no outcome yet).
+   - Normalizes `startDate`/`completionDate` (either `YYYY-MM-DD` or
+     `YYYY-MM`) to Spark date columns and computes `trial_duration_days`.
+   - Standardizes `phase` to a numeric 1–4 scale (`EARLY_PHASE1`/`PHASE1`
+     → 1, …, `PHASE4` → 4); trials with no numeric phase (e.g. `NA`) are
+     dropped as a missing critical field.
+   - Encodes `sponsorClass` as a numeric code (`NIH`, `FED`, `OTHER_GOV`,
+     `INDIV`, `INDUSTRY`, `NETWORK`, `OTHER`); unrecognized/missing values
+     fall back to `OTHER` rather than being dropped, since sponsor class
+     isn't a critical field.
+   - Extracts `primary_condition` (first entry of the `conditions` array)
+     and counts (`num_conditions`, `num_interventions`, `num_locations`,
+     `num_countries`).
+3. **Engineer features**:
+   - `historical_sponsor_success_rate` / `condition_success_rate` — each
+     trial's own outcome is excluded from its sponsor's/condition's rate
+     (leave-one-out), so the feature doesn't trivially encode the label
+     it's meant to help predict. Sponsors/conditions with only one trial
+     in the dataset get a neutral `0.5` prior.
+   - `enrollment_bucket` — `small` (<100), `medium` (100–1000), `large`
+     (>1000).
+4. **Save** — writes to Parquet at `PROCESSED_DATA_PATH` (default
+   `data/processed/trials_processed.parquet`) and to the PostgreSQL
+   `processed_trials` table (both overwritten on each run, since this is a
+   reproducible derived dataset, not a source of truth).
 
-Row counts at each filtering step are logged so you can see how many
-trials were excluded and why.
+Each stage logs how many trials went in and came out — critical-field
+drops, status-resolution drops, phase-standardization drops, and the final
+counts saved to Parquet and PostgreSQL.
