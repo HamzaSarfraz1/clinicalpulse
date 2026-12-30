@@ -35,9 +35,9 @@ clinicalpulse/
 │   ├── consumer.py          # Scores incoming updates and writes realtime_predictions
 │   ├── test_streaming.py    # Smoke test: runs producer + consumer together
 ├── api/
-│   ├── main.py               # FastAPI service (later phase)
+│   ├── main.py               # FastAPI backend: trials, predictions, model performance, stats
 ├── dashboard/
-│   ├── app.py                 # Plotly Dash dashboard (later phase)
+│   ├── app.py                 # Plotly Dash dashboard (dark theme): 4 pages, backed by the API
 ├── docker-compose.yml
 ├── Dockerfile
 ├── Dockerfile.spark          # Spark image for processing/spark_pipeline.py
@@ -313,3 +313,63 @@ collided with this project's own `KAFKA_PORT` (used for the host port
 mapping) once it was forwarded in via `env_file: .env`, crash-looping the
 container. Fixed by dropping `env_file` from the `kafka` service and
 relying only on its explicit `environment:` block.
+
+## Phase 5: FastAPI Backend + Plotly Dash Dashboard
+
+Phase 5 exposes everything built so far — processed trials, the champion
+model, and the real-time feed — through a FastAPI backend, and visualizes
+it in a dark-themed Plotly Dash dashboard.
+
+### Running it
+
+```bash
+python -m api.main          # FastAPI on :8000 (reads CLINICALPULSE_API_PORT)
+python -m dashboard.app      # Dash on :8050 (reads DASHBOARD_PORT)
+```
+
+Both read PostgreSQL connection settings and `MODELS_DIR` from `.env`, same
+as the earlier phases; the dashboard additionally reads
+`CLINICALPULSE_API_BASE_URL` to find the API.
+
+### `api/main.py` endpoints
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /trials` | Paginated `processed_trials` rows (`page`, `page_size` query params) |
+| `GET /trials/{id}/predict` | Champion-model prediction for the trial with NCT ID `{id}` |
+| `GET /predictions/realtime` | Last N rows from `realtime_predictions` (default 50) |
+| `GET /models/performance` | Accuracy/F1/AUC-ROC/confusion matrix/ROC curve/feature importance for all 3 models, plus the champion's name |
+| `GET /stats/overview` | Total trials, overall success rate, success rate by phase, top 10 conditions by volume, top 10 sponsors by success rate |
+
+`/models/performance` required extending `ml/train.py` slightly: the ROC
+curve (`fpr`/`tpr`) and a feature-importance score (mean absolute SHAP
+value over the test sample — the one methodology that applies equally to
+the tree models and the NN, which has no native importances) are now
+saved into `champion_model.json` alongside the metrics it already stored.
+
+### `dashboard/app.py` pages
+
+- **Overview** — KPI cards (total trials, predicted successes/failures),
+  a success-rate gauge, success rate by phase, and the top-10 conditions
+  and sponsors charts, all from `/stats/overview`.
+- **Prediction Explorer** — a form for all 8 model features; on submit,
+  shows a probability gauge and a SHAP waterfall of the top 3 risk
+  factors. This page calls `ml.predict.predict_trial_outcome()` directly
+  (in-process) rather than through the API, since it needs to score an
+  arbitrary trial that was never stored in `processed_trials` — the
+  dashboard is just another Python process able to reuse that function,
+  the same way the Kafka consumer does.
+- **Real-Time Feed** — a table of the last 50 rows from
+  `/predictions/realtime`, auto-refreshing every 5 seconds, with rows
+  colored green (predicted success) or red (predicted failure).
+- **Model Performance** — a grouped bar chart comparing accuracy/F1/AUC-ROC,
+  ROC curves, confusion matrix heatmaps, and feature-importance bars for
+  all three models, from `/models/performance`.
+
+Verified end-to-end: every API endpoint was hit live (including the 404
+path for an unknown trial ID) against the real `processed_trials`/
+`realtime_predictions` tables, and every dashboard render/callback
+function was executed directly in Python against the live API and the
+champion model. I did not verify the rendered pages visually in a
+browser — if anything looks off visually, that's the one thing this
+testing pass couldn't catch.
