@@ -39,19 +39,24 @@ jobs:
             git reset --hard origin/main
 
             echo "=== Rebuilding and restarting containers ==="
-            docker compose build api
-            docker compose up -d --remove-orphans
+            # Named explicitly, NOT a bare "docker compose up -d": that would
+            # also start "spark", which is a one-shot batch ETL job meant to
+            # be run manually (`docker compose run --rm spark`), not brought
+            # up as part of the always-on stack on every deploy.
+            docker compose build api dashboard producer consumer
+            docker compose up -d --remove-orphans \
+              postgres mongodb zookeeper kafka api dashboard producer consumer
 
-            echo "=== Waiting for the API to report healthy ==="
+            echo "=== Waiting for the API and dashboard to report healthy ==="
             for i in $(seq 1 12); do
-              if curl -sf http://localhost:8000/health > /dev/null; then
+              if curl -sf http://localhost:8000/health > /dev/null && curl -sf http://localhost:8050/ > /dev/null; then
                 echo "Health check passed on attempt $i."
                 exit 0
               fi
-              echo "Attempt $i/12: API not ready yet, waiting 5s..."
+              echo "Attempt $i/12: not ready yet, waiting 5s..."
               sleep 5
             done
 
             echo "Health check failed after rebuild — deployment did not come up healthy." >&2
-            docker compose logs --tail 50 api >&2
+            docker compose logs --tail 50 api dashboard producer consumer >&2
             exit 1

@@ -1,0 +1,35 @@
+# ClinicalPulse - Production Dashboard Image
+#
+# Runs the Plotly Dash dashboard (dashboard/app.py). Talks to the api
+# service over the Docker network (CLINICALPULSE_API_BASE_URL is
+# overridden to http://api:8000 in docker-compose.yml) and, for the
+# Prediction Explorer page, loads the champion model directly from
+# ./models like the API does.
+
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# curl is needed for the container HEALTHCHECK below.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY . .
+
+RUN useradd --create-home --shell /bin/bash appuser \
+    && chown -R appuser:appuser /app
+USER appuser
+
+EXPOSE 8050
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD curl -f http://localhost:8050/ || exit 1
+
+CMD ["python", "-m", "dashboard.app"]

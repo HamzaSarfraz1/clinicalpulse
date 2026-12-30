@@ -1,7 +1,8 @@
 # ClinicalPulse infrastructure stack: PostgreSQL (structured/processed data),
 # MongoDB (raw trial documents), Zookeeper + Kafka (real-time streaming),
-# Spark (batch ETL from MongoDB to Parquet + PostgreSQL), and the
-# production FastAPI backend (api).
+# Spark (batch ETL from MongoDB to Parquet + PostgreSQL), the production
+# FastAPI backend (api) and Dash dashboard, and the Kafka producer/consumer
+# that keep the Real-Time Feed flowing continuously.
 # All configuration is sourced from the .env file in the project root.
 
 services:
@@ -167,6 +168,75 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dashboard
+    container_name: clinicalpulse_dashboard
+    restart: always
+    env_file: .env
+    environment:
+      # In-network hostname, not .env's localhost default (host-side runs).
+      CLINICALPULSE_API_BASE_URL: "http://api:8000"
+    ports:
+      - "${DASHBOARD_PORT:-8050}:8050"
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models
+    networks:
+      - clinicalpulse_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8050/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  producer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: clinicalpulse_producer
+    command: ["python", "-m", "streaming.producer"]
+    restart: always
+    env_file: .env
+    environment:
+      # Kafka's internal (in-network) listener, not .env's localhost
+      # default — see the kafka service's KAFKA_ADVERTISED_LISTENERS.
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - clinicalpulse_net
+
+  consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: clinicalpulse_consumer
+    command: ["python", "-m", "streaming.consumer"]
+    restart: always
+    env_file: .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: "kafka:29092"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./models:/app/models
+    networks:
+      - clinicalpulse_net
 
 volumes:
   postgres_data:
