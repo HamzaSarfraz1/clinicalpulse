@@ -1,0 +1,57 @@
+name: Deploy to AWS EC2
+
+# Triggers on every push to main. SSHs into the EC2 instance, pulls the
+# latest code, rebuilds the Docker images, restarts the stack, and fails
+# the job if the API doesn't come back up healthy.
+#
+# Required repository secrets (Settings > Secrets and variables > Actions):
+#   EC2_HOST             - the instance's public IP or DNS name
+#   EC2_USER             - SSH user (e.g. "ubuntu" or "ec2-user")
+#   EC2_SSH_PRIVATE_KEY  - private key matching a key pair authorized on the instance
+#   EC2_APP_DIR          - absolute path to the cloned repo on the instance
+#                          (e.g. /home/ubuntu/clinicalpulse)
+#
+# See README.md's "AWS Deployment" section for how to provision the
+# instance and populate these secrets.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH and verify health
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+          script_stop: true
+          script: |
+            set -e
+            cd "${{ secrets.EC2_APP_DIR }}"
+
+            echo "=== Pulling latest code ==="
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo "=== Rebuilding and restarting containers ==="
+            docker compose build api
+            docker compose up -d --remove-orphans
+
+            echo "=== Waiting for the API to report healthy ==="
+            for i in $(seq 1 12); do
+              if curl -sf http://localhost:8000/health > /dev/null; then
+                echo "Health check passed on attempt $i."
+                exit 0
+              fi
+              echo "Attempt $i/12: API not ready yet, waiting 5s..."
+              sleep 5
+            done
+
+            echo "Health check failed after rebuild — deployment did not come up healthy." >&2
+            docker compose logs --tail 50 api >&2
+            exit 1
