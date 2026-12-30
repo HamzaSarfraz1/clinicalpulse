@@ -22,9 +22,9 @@ import json
 import logging
 import os
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 import joblib
 import numpy as np
@@ -37,6 +37,7 @@ from catboost import CatBoostClassifier
 from dotenv import load_dotenv
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score, roc_auc_score
+from sklearn.metrics import roc_curve as sk_roc_curve
 from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.preprocessing import StandardScaler
 from sqlalchemy import create_engine
@@ -90,6 +91,12 @@ class ModelResult:
     f1: float
     roc_auc: float
     confusion_matrix: List[List[int]]
+    roc_curve: Dict[str, List[float]]
+    # Populated after SHAP values are computed (mean absolute SHAP value per
+    # feature) — kept here, rather than as a separate artifact, so the API's
+    # /models/performance endpoint has one place to read all of a model's
+    # comparison data from.
+    feature_importance: Dict[str, float] = field(default_factory=dict)
 
 
 def load_data() -> pd.DataFrame:
@@ -126,13 +133,15 @@ def prepare_data(
 
 
 def evaluate_model(name: str, y_true: np.ndarray, y_pred: np.ndarray, y_proba: np.ndarray) -> ModelResult:
-    """Computes accuracy, F1, AUC-ROC, and the confusion matrix for one model."""
+    """Computes accuracy, F1, AUC-ROC, the confusion matrix, and the ROC curve for one model."""
+    fpr, tpr, _ = sk_roc_curve(y_true, y_proba)
     result = ModelResult(
         name=name,
         accuracy=accuracy_score(y_true, y_pred),
         f1=f1_score(y_true, y_pred),
         roc_auc=roc_auc_score(y_true, y_proba),
         confusion_matrix=confusion_matrix(y_true, y_pred).tolist(),
+        roc_curve={"fpr": fpr.tolist(), "tpr": tpr.tolist()},
     )
     logger.info(
         "[%s] accuracy=%.4f f1=%.4f roc_auc=%.4f confusion_matrix=%s",
@@ -243,13 +252,18 @@ def compute_and_save_shap(
     X_train: pd.DataFrame,
     X_test: pd.DataFrame,
     scaler: StandardScaler | None = None,
-) -> None:
+) -> Dict[str, float]:
     """
     Computes SHAP values for a sample of the test set, logs the top-3
     features behind a few example predictions, and saves the explainer
     object for reuse at inference time (ml/predict.py).
 
     model_kind: "tree" (XGBoost/CatBoost) or "nn" (the PyTorch model).
+
+    Returns each feature's mean absolute SHAP value over the sample, used
+    as a model-agnostic feature importance score (comparable across all
+    three model types, unlike XGBoost/CatBoost's native gain-based
+    importances, which the PyTorch model has no equivalent for).
     """
     sample = X_test.iloc[:SHAP_SAMPLE_SIZE].reset_index(drop=True)
 
@@ -273,6 +287,9 @@ def compute_and_save_shap(
             i,
             top_features_for_row(shap_values[i], FEATURE_COLUMNS),
         )
+
+    mean_abs_shap = np.abs(shap_values).mean(axis=0)
+    return {feature: float(value) for feature, value in zip(FEATURE_COLUMNS, mean_abs_shap)}
 
 
 def print_comparison_table(results: List[ModelResult]) -> None:
@@ -321,16 +338,18 @@ def run() -> None:
     results: List[ModelResult] = []
 
     xgb_model, xgb_result = train_xgboost(X_train, y_train, X_test, y_test)
+    xgb_result.feature_importance = compute_and_save_shap("xgboost", "tree", xgb_model, X_train, X_test)
     results.append(xgb_result)
-    compute_and_save_shap("xgboost", "tree", xgb_model, X_train, X_test)
 
     cat_model, cat_result = train_catboost(X_train, y_train, X_test, y_test)
+    cat_result.feature_importance = compute_and_save_shap("catboost", "tree", cat_model, X_train, X_test)
     results.append(cat_result)
-    compute_and_save_shap("catboost", "tree", cat_model, X_train, X_test)
 
     nn_model, nn_scaler, nn_result = train_pytorch_nn(X_train, y_train, X_test, y_test)
+    nn_result.feature_importance = compute_and_save_shap(
+        "pytorch_nn", "nn", nn_model, X_train, X_test, scaler=nn_scaler
+    )
     results.append(nn_result)
-    compute_and_save_shap("pytorch_nn", "nn", nn_model, X_train, X_test, scaler=nn_scaler)
 
     print_comparison_table(results)
 
