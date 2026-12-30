@@ -14,20 +14,26 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 import subprocess
 import sys
 import threading
 import time
 
+import config
+
+config.configure_logging()
+logger = logging.getLogger("clinicalpulse.streaming.test_streaming")
+
 
 def _stream_output(process: subprocess.Popen, label: str) -> None:
     assert process.stdout is not None
     for line in process.stdout:
-        print(f"[{label}] {line.rstrip()}")
+        logger.info("[%s] %s", label, line.rstrip())
 
 
 def run(count: int, drain_seconds: float) -> None:
-    print(f"=== Starting consumer, then producing {count} simulated trial update(s) ===")
+    logger.info("Starting consumer, then producing %d simulated trial update(s)", count)
 
     consumer = subprocess.Popen(
         [sys.executable, "-m", "streaming.consumer"],
@@ -57,7 +63,7 @@ def run(count: int, drain_seconds: float) -> None:
     producer.wait()
     producer_thread.join(timeout=5)
 
-    print(f"=== Producer finished; draining consumer for {drain_seconds:.0f}s ===")
+    logger.info("Producer finished; draining consumer for %.0fs", drain_seconds)
     time.sleep(drain_seconds)
 
     consumer.terminate()
@@ -66,7 +72,7 @@ def run(count: int, drain_seconds: float) -> None:
     except subprocess.TimeoutExpired:
         consumer.kill()
 
-    print("=== Done. Check the 'realtime_predictions' table in PostgreSQL for results. ===")
+    logger.info("Done. Check the 'realtime_predictions' table in PostgreSQL for results.")
 
 
 def main() -> None:
