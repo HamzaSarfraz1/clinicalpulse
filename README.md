@@ -27,8 +27,9 @@ clinicalpulse/
 ├── processing/
 │   ├── spark_pipeline.py   # PySpark cleaning/feature engineering
 ├── ml/
-│   ├── train.py             # Model training (later phase)
-│   ├── predict.py           # Model inference (later phase)
+│   ├── model_utils.py       # Shared feature engineering / PyTorch model + SHAP wrapper
+│   ├── train.py             # Trains XGBoost, CatBoost, and a PyTorch NN; picks a champion
+│   ├── predict.py           # Loads the champion model, serves single-trial predictions
 ├── streaming/
 │   ├── producer.py          # Kafka producer (later phase)
 │   ├── consumer.py          # Kafka consumer (later phase)
@@ -199,3 +200,56 @@ The `spark` service builds from `Dockerfile.spark` and overrides
 Each stage logs how many trials went in and came out — critical-field
 drops, status-resolution drops, phase-standardization drops, and the final
 counts saved to Parquet and PostgreSQL.
+
+## Phase 3: Machine Learning
+
+Phase 3 trains three classifiers on the `processed_trials` table from
+Phase 2 and predicts, for a given trial, the probability it succeeds plus
+the SHAP factors driving that prediction.
+
+**Features**: `phase`, `enrollment_count`, `trial_duration_days`,
+`sponsor_class`, `historical_sponsor_success_rate`, `condition_success_rate`,
+`enrollment_bucket` (one-hot encoded), `num_locations`.
+**Target**: `label` (1 = success, 0 = failure).
+
+### Running it
+
+```bash
+python -m ml.train     # loads processed_trials, trains + evaluates + saves all 3 models
+python -m ml.predict    # demo: scores one sample trial with the champion model
+```
+
+Both read PostgreSQL connection settings from `.env` and write/read their
+artifacts under `MODELS_DIR` (default `models/`, gitignored — these are
+reproducible training outputs, not source).
+
+### What `ml/train.py` does
+
+1. Loads `processed_trials` from PostgreSQL and splits it 80/20,
+   stratified on `label`.
+2. **XGBoost** — `XGBClassifier` tuned via `GridSearchCV` (`max_depth`,
+   `n_estimators`, `learning_rate`; 5-fold CV, scored on AUC-ROC).
+3. **CatBoost** — `CatBoostClassifier` with fixed, reasonable
+   hyperparameters (no search requested for this model).
+4. **PyTorch NN** — a feedforward network (`128 → ReLU → 64 → ReLU →
+   dropout(0.3) → 32 → ReLU → 1 → sigmoid`), trained with the Adam
+   optimizer and binary cross-entropy loss for 50 epochs.
+5. Evaluates all three on held-out accuracy, F1, AUC-ROC, and confusion
+   matrix; saves each model (`joblib` for XGBoost/CatBoost, a state dict
+   for the NN, plus its `StandardScaler`).
+6. Computes SHAP values for all three (`TreeExplainer` for the gradient-
+   boosted models, a wrapped-function `Explainer` for the NN since it
+   isn't tree-based), logs the top-3 features behind a few sample
+   predictions, and saves each explainer for reuse at inference time.
+7. Prints a final accuracy/F1/AUC-ROC comparison table and writes the
+   best model (by AUC-ROC, tie-broken on F1) to `models/champion_model.json`.
+
+### What `ml/predict.py` does
+
+Loads whichever model `champion_model.json` names, plus its SHAP
+explainer, imputer, and (for the NN) scaler. `predict_trial_outcome(trial)`
+takes a single trial as a dict with the 8 feature fields above and returns
+the success probability, predicted label, and the top 3 SHAP risk factors
+(feature, signed SHAP value, and direction). This is the function the
+FastAPI service and Kafka consumer will call in later phases, rather than
+loading models themselves.
