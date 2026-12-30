@@ -7,7 +7,10 @@
 
 PYTHON ?= python
 
-ifeq ($(OS),Windows_NT)
+# Detected from the venv's own layout rather than $(OS): some shells (e.g.
+# MSYS2 make under Git Bash) don't reliably pass the Windows OS env var
+# through to make, which would silently pick the wrong path.
+ifneq ($(wildcard venv/Scripts/python.exe),)
 VENV_BIN := venv/Scripts
 else
 VENV_BIN := venv/bin
