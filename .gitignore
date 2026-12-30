@@ -71,10 +71,10 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 data/external/
-models/*.pkl
-models/*.joblib
-models/*.pt
+models/*
+!models/.gitkeep
 mlruns/
+catboost_info/
 
 # --- Editors / OS ---
 .vscode/

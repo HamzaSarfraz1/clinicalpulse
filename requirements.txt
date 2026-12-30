@@ -22,3 +22,32 @@ pyspark==3.5.1
 
 # Parquet read/write support for Spark and pandas
 pyarrow==16.1.0
+
+# --- Phase 3: Machine Learning ---
+
+# Data loading / manipulation
+pandas==2.2.2
+numpy==1.26.4
+
+# PostgreSQL access for ml/train.py
+SQLAlchemy==2.0.31
+psycopg2-binary==2.9.9
+
+# Train/test split, metrics, preprocessing
+scikit-learn==1.5.1
+
+# Model 1: gradient-boosted trees
+xgboost==2.1.1
+
+# Model 2: gradient-boosted trees with native categorical support
+catboost==1.2.5
+
+# Model 3: feedforward neural network (CPU build)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.3.1
+
+# Model persistence
+joblib==1.4.2
+
+# Model explainability
+shap==0.46.0
