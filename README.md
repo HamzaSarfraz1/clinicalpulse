@@ -31,8 +31,9 @@ clinicalpulse/
 │   ├── train.py             # Trains XGBoost, CatBoost, and a PyTorch NN; picks a champion
 │   ├── predict.py           # Loads the champion model, serves single-trial predictions
 ├── streaming/
-│   ├── producer.py          # Kafka producer (later phase)
-│   ├── consumer.py          # Kafka consumer (later phase)
+│   ├── producer.py          # Simulates trial updates onto the "trial_updates" Kafka topic
+│   ├── consumer.py          # Scores incoming updates and writes realtime_predictions
+│   ├── test_streaming.py    # Smoke test: runs producer + consumer together
 ├── api/
 │   ├── main.py               # FastAPI service (later phase)
 ├── dashboard/
@@ -253,3 +254,62 @@ the success probability, predicted label, and the top 3 SHAP risk factors
 (feature, signed SHAP value, and direction). This is the function the
 FastAPI service and Kafka consumer will call in later phases, rather than
 loading models themselves.
+
+## Phase 4: Real-Time Streaming (Kafka)
+
+Phase 4 simulates a live feed of trial updates, scores each one with the
+Phase 3 champion model as it arrives, and persists the predictions.
+
+### Running it
+
+Bring up the infrastructure (Kafka needs Zookeeper healthy first):
+
+```bash
+docker-compose up -d zookeeper kafka postgres
+```
+
+Then, from the project root:
+
+```bash
+python -m streaming.producer                 # publishes a simulated trial update every 3s, forever
+python -m streaming.producer --count 10       # or stop after N messages, for testing
+
+python -m streaming.consumer                  # scores each update and writes to PostgreSQL
+
+python -m streaming.test_streaming            # runs both together and prints the live flow
+python -m streaming.test_streaming --count 5 --drain-seconds 15
+```
+
+### What it does
+
+- **`streaming/producer.py`** generates one randomly sampled trial update
+  every `PRODUCER_INTERVAL_SECONDS` (default 3s) — a fake `trial_id`
+  (`SIM-...`, to distinguish simulated streaming records from real
+  ClinicalTrials.gov NCT IDs) plus the same 8 features `ml/predict.py`
+  expects, each sampled from realistic ranges (phase 1–4, enrollment
+  50–5000, etc.) — and publishes it as JSON to the `KAFKA_TOPIC_TRIALS`
+  topic (default `trial_updates`), logging each send.
+- **`streaming/consumer.py`** subscribes to that topic, and for each
+  message: calls `ml.predict.predict_trial_outcome()` to get a success
+  probability and the top 3 SHAP risk factors, then inserts the result
+  into a `realtime_predictions` PostgreSQL table (`trial_id`, `timestamp`,
+  `features` (JSONB), `prediction_probability`, `predicted_outcome`,
+  `top_3_risk_factors` (JSONB)) — creating the table on first run — and
+  logs the outcome.
+- **`streaming/test_streaming.py`** starts the consumer, waits for it to
+  join its consumer group, then runs the producer for a fixed number of
+  messages, streaming both processes' logs to the console so predictions
+  are visible flowing through in real time.
+
+Note: a message sent before the consumer has finished joining its
+consumer group (its very first run, or just after a restart) can be
+missed, since the consumer reads from `latest` rather than from the
+beginning of the topic — this is normal for a real-time feed, not a bug.
+
+A real bug surfaced while testing this phase: the Confluent Kafka image
+reads several of its container environment variables as special broker
+config, including `KAFKA_PORT` (the deprecated `port` property) — which
+collided with this project's own `KAFKA_PORT` (used for the host port
+mapping) once it was forwarded in via `env_file: .env`, crash-looping the
+container. Fixed by dropping `env_file` from the `kafka` service and
+relying only on its explicit `environment:` block.
